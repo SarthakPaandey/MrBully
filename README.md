@@ -39,6 +39,8 @@ A **brutal Android accountability app** that uses AI interventions and strict ph
 | OkHttp | Groq API calls |
 | Groq API | LLM intervention messages + TTS (optional) |
 
+See [Architecture](docs/ARCHITECTURE.md) for the app event flow, notification policy, and local data model.
+
 ## 🚀 Getting Started
 
 1. Open this folder in **Android Studio**
