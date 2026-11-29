@@ -1,17 +1,16 @@
 package com.brutal.accountability.service
 
-import android.Manifest
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.brutal.accountability.MainActivity
 import com.brutal.accountability.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.firstOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -23,11 +22,7 @@ class DailyCheckInWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (ContextCompat.checkSelfPermission(
-                applicationContext,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!canDeliverNotification(applicationContext, CHANNEL_ID)) {
             return Result.success()
         }
 
@@ -85,7 +80,9 @@ class DailyCheckInWorker(
                     aiMessage = com.brutal.accountability.data.GroqClient()
                         .generateLine(apiKey, prompt, context)
                         .ifBlank { aiMessage }
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                     // Fallback to default if network or API fails
                 }
             }
@@ -101,7 +98,8 @@ class DailyCheckInWorker(
             .setAutoCancel(true)
             .build()
 
-        NotificationManagerCompat.from(applicationContext).notify(1001, notification)
+        currentCoroutineContext().ensureActive()
+        deliverNotification(applicationContext, 1001, notification)
         return Result.success()
     }
 

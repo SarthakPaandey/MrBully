@@ -1,20 +1,18 @@
 package com.brutal.accountability.service
 
 import android.accessibilityservice.AccessibilityService
-import android.Manifest
-import android.content.pm.PackageManager
 import android.media.MediaPlayer
-import android.os.Build
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import com.brutal.accountability.BrutalApp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -53,8 +51,8 @@ class AppAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListe
 
         val now = SystemClock.elapsedRealtime()
         synchronized(lastTriggerByPackage) {
-            val lastTriggerAt = lastTriggerByPackage[pkg] ?: 0L
-            if (now - lastTriggerAt < TRIGGER_DEBOUNCE_MILLIS) return
+            val lastTriggerAt = lastTriggerByPackage[pkg]
+            if (lastTriggerAt != null && now - lastTriggerAt < TRIGGER_DEBOUNCE_MILLIS) return
             lastTriggerByPackage[pkg] = now
         }
 
@@ -78,6 +76,7 @@ class AppAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListe
                 ).toString()
             }.getOrElse { pkg.substringAfterLast('.') }
             val message = repository.generateInterventionLine(label)
+            ensureActive()
             val fingerprint = "$pkg|${message.lowercase(Locale.getDefault())}"
             val sameRecentNotification = fingerprint == lastNotificationFingerprint &&
                 (SystemClock.elapsedRealtime() - lastNotificationAt) < 45000L
@@ -86,13 +85,15 @@ class AppAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListe
             scope.launch {
                 try {
                     val audioBytes = repository.generateSpeech(message)
+                    ensureActive()
                     playInterventionAudio(message, audioBytes)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     android.util.Log.e("AppAccessibilityService", "Audio intervention failed", e)
                 }
             }
 
-            val notificationManager = NotificationManagerCompat.from(this@AppAccessibilityService)
             val notification = NotificationCompat.Builder(this@AppAccessibilityService, INTERVENTION_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("BRUTAL INTERVENTION")
@@ -103,9 +104,9 @@ class AppAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListe
                 .setVibrate(longArrayOf(0, 500, 200, 500))
                 .build()
 
-            if (canPostNotifications(notificationManager)) {
-                val id = (SystemClock.uptimeMillis() and 0x0FFFFFFF).toInt()
-                notificationManager.notify(id, notification)
+            ensureActive()
+            val id = (SystemClock.uptimeMillis() and 0x0FFFFFFF).toInt()
+            if (deliverNotification(this@AppAccessibilityService, id, notification)) {
                 lastNotificationFingerprint = fingerprint
                 lastNotificationAt = SystemClock.elapsedRealtime()
             }
@@ -120,21 +121,13 @@ class AppAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListe
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        scope.cancel()
         super.onDestroy()
         releaseMediaPlayer()
         textToSpeech?.stop()
         textToSpeech?.shutdown()
         textToSpeech = null
         isTextToSpeechReady = false
-    }
-
-    private fun canPostNotifications(notificationManager: NotificationManagerCompat): Boolean {
-        if (!notificationManager.areNotificationsEnabled()) return false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun playInterventionAudio(message: String, audioBytes: ByteArray?) {
